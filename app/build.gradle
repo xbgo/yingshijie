@@ -1,0 +1,10 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.nworldtv.nativeapp'
+    compileSdk 35
+    defaultConfig { applicationId 'com.nworldtv.nativeapp'; minSdk 28; targetSdk 28; versionCode 13; versionName '1.3' }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+
+dependencies { implementation 'com.google.zxing:core:3.5.3' }
