@@ -16,6 +16,7 @@
 - **热点二维码**：在设置里填好热点名称和密码，手机扫码即可连接
 - **自定义设备名**：默认「领克OSN车机」，可在设置中修改
 - **媒体按键**：接入系统 MediaSession，可响应系统的播放控制
+- **双主题切换**：设置中支持「默认彩色 / 暗晶玻璃」实时切换并持久化保存
 
 ## 使用方法
 
@@ -53,14 +54,15 @@ adb logcat -s "CarDlna:*"
 
 ## 代码结构
 
-源码位于 `app/src/main/java/com/example/cardlna/`，实际包名是 `com.nworldtv.nativeapp`。
+源码位于 `app/src/main/java/com/nworldtv/nativeapp/`，包名为 `com.nworldtv.nativeapp`。
 
-| 文件 | 作用 |
+| 模块 | 作用 |
 | --- | --- |
-| `DlnaServer.java` | 设备发现（SSDP，UDP 1900）、HTTP 与 SOAP 控制（TCP 49152）、切集记录和诊断 |
-| `MainActivity.java` | 首页、设置、全屏播放、MediaSession，以及全屏与悬浮窗的切换 |
-| `PlaybackService.java` | 后台播放和悬浮窗 |
-| `SettingsStore.java` | 本地设置 |
+| `MainActivity.java` | 首页、全屏播放、MediaSession，以及全屏与悬浮窗的切换协调 |
+| `PlaybackService.java` | 后台播放服务、悬浮窗渲染与手势控制 |
+| `AudioFocusHelper.java` / `PlaybackSpeeds.java` / `SettingsStore.java` | 音频焦点、倍速控制与本地设置 |
+| `dlna/` | `DlnaServer` 门面、`SsdpDiscovery`、`DlnaHttpServer`、`UpnpProtocol`、`PlaybackQueue` 与回调契约 |
+| `ui/` | 双主题枚举（`AppThemeMode`）、无边框炫彩绘制（`ColorfulDrawables`）、暗晶玻璃绘制（`CrystalBackdropView`、`CrystalGlassDrawable`、`CrystalIcons`）、公共样式（`UiStyle`）、双栏首页（`HomeScreenView`）、双栏设置弹窗（`SettingsDialogHelper`）与二维码生成（`WifiQrGenerator`） |
 
 除生成二维码用的 [ZXing](https://github.com/zxing/zxing) 外，没有其他第三方依赖。
 
