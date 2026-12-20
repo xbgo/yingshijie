@@ -48,6 +48,7 @@ public class MainActivity extends Activity implements DlnaControlListener {
     private static final long SWITCH_WATCHDOG_MS = 5000L;
     private static final long HANDOFF_TIMEOUT_MS = 6000L;
     private static final long FULLSCREEN_HANDOFF_FALLBACK_MS = 1400L;
+    private static final long REMOTE_STOP_EXIT_DELAY_MS = 900L;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private SettingsStore prefs;
@@ -106,6 +107,7 @@ public class MainActivity extends Activity implements DlnaControlListener {
     // Tracked delayed tasks for clean cancellation
     private Runnable pendingPromoteTask;
     private Runnable pendingWatchdogTask;
+    private Runnable pendingRemoteStopTask;
     private Runnable overlayTimeoutTask;
     private Runnable fullscreenFallbackTask;
     private Runnable fullscreenTimeoutTask;
@@ -547,10 +549,22 @@ public class MainActivity extends Activity implements DlnaControlListener {
     private void setPlayerFullscreen(boolean fullscreen) {
         getWindow().setStatusBarColor(fullscreen ? Color.BLACK : Color.TRANSPARENT);
         int flags = fullscreen
-                ? View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                ? View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                 | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                 : View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_STABLE;
         getWindow().getDecorView().setSystemUiVisibility(flags);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && !shuttingDown && player != null && player.getVisibility() == View.VISIBLE) {
+            setPlayerFullscreen(true);
+        }
     }
 
     private void createMediaSession() {
@@ -677,6 +691,7 @@ public class MainActivity extends Activity implements DlnaControlListener {
             if (shuttingDown) {
                 return;
             }
+            cancelRemoteStop();
             dismissControls();
             resetStreamProgress();
             if (appVisible) {
@@ -707,6 +722,7 @@ public class MainActivity extends Activity implements DlnaControlListener {
             if (shuttingDown || url == null || url.isEmpty()) {
                 return;
             }
+            cancelRemoteStop();
             dismissControls();
             resetStreamProgress();
             if (!appVisible && backgroundHandoff && prefs.background()) {
@@ -821,10 +837,12 @@ public class MainActivity extends Activity implements DlnaControlListener {
             if (shuttingDown || currentUrl.isEmpty()) {
                 return;
             }
+            cancelRemoteStop();
             if (!appVisible && backgroundHandoff && prefs.background()) {
                 Log.i(AppLog.TAG, "play route=background");
                 PlaybackService active = PlaybackService.instance;
-                int resumePos = active == null ? 0 : active.position();
+                int resumePos = (active != null && currentUrl.equals(active.currentUrl()))
+                        ? active.position() : 0;
                 startPlaybackService(currentUrl, resumePos, true,
                         prefs.floating() && Settings.canDrawOverlays(this));
                 return;
@@ -891,7 +909,39 @@ public class MainActivity extends Activity implements DlnaControlListener {
 
     @Override
     public void onStopRequest() {
-        ui.post(() -> stopVideoInternal(false));
+        ui.post(() -> {
+            if (shuttingDown) {
+                return;
+            }
+            boolean fullscreenActive = player != null
+                    && player.getVisibility() == View.VISIBLE
+                    && activeVideoUrl != null;
+            PlaybackService activeService = PlaybackService.instance;
+            if (!fullscreenActive && activeService == null) {
+                stopVideoInternal(false);
+                return;
+            }
+            cancelRemoteStop();
+            cancelPendingVideo();
+            startWhenPrepared = false;
+            if (activeService != null && !waitingForOverlayFrame && !waitingForFullscreenFrame) {
+                activeService.pauseFromController();
+            }
+            if (isVideoPlayingSafe()) {
+                video.pause();
+            }
+            audioFocus.abandon();
+            updateMediaSessionState(PlaybackState.STATE_PAUSED);
+            updatePlayIcon(false);
+            Log.i(AppLog.TAG, "remote stop deferred ms=" + REMOTE_STOP_EXIT_DELAY_MS);
+            pendingRemoteStopTask = () -> {
+                pendingRemoteStopTask = null;
+                if (!shuttingDown) {
+                    stopVideoInternal(false);
+                }
+            };
+            ui.postDelayed(pendingRemoteStopTask, REMOTE_STOP_EXIT_DELAY_MS);
+        });
     }
 
     @Override
@@ -900,6 +950,7 @@ public class MainActivity extends Activity implements DlnaControlListener {
     }
 
     private void stopVideoInternal(boolean clearUrl) {
+        cancelRemoteStop();
         if (clearUrl) {
             currentUrl = "";
         }
@@ -1067,6 +1118,11 @@ public class MainActivity extends Activity implements DlnaControlListener {
         }
     }
 
+    private void cancelRemoteStop() {
+        cancelTask(pendingRemoteStopTask);
+        pendingRemoteStopTask = null;
+    }
+
     private void cancelOverlayTimeout() {
         cancelTask(overlayTimeoutTask);
         overlayTimeoutTask = null;
@@ -1228,6 +1284,19 @@ public class MainActivity extends Activity implements DlnaControlListener {
         if (!currentUrl.isEmpty() && player != null
                 && player.getVisibility() == View.VISIBLE
                 && (restoreOnResume || active != null)) {
+            if (active == null && !waitingForFullscreenFrame
+                    && currentUrl.equals(activeVideoUrl)
+                    && fullscreenMedia != null && currentStreamReady) {
+                boolean resumePlaying = restoreOnResume;
+                restoreOnResume = false;
+                setPlayerFullscreen(true);
+                if (resumePlaying && !isVideoPlayingSafe() && requestAudioFocus()) {
+                    safeStart(video);
+                    updatePlayIcon(true);
+                    updateMediaSessionState(PlaybackState.STATE_PLAYING);
+                }
+                return;
+            }
             boolean resumePlaying = restoreOnResume;
             restoreOnResume = false;
             final int token = ++handoffGeneration;
@@ -1293,6 +1362,7 @@ public class MainActivity extends Activity implements DlnaControlListener {
 
     private void quit() {
         shuttingDown = true;
+        cancelRemoteStop();
         ui.removeCallbacksAndMessages(null);
         stopService(new Intent(this, PlaybackService.class));
         if (server != null) {
@@ -1308,6 +1378,7 @@ public class MainActivity extends Activity implements DlnaControlListener {
     @Override
     protected void onDestroy() {
         shuttingDown = true;
+        cancelRemoteStop();
         ui.removeCallbacksAndMessages(null);
         if (instance == this) {
             instance = null;
